@@ -61,7 +61,7 @@ jobs:
 
   build_macos_arm64:
     name: Build macOS arm64
-    runs-on: macos-14
+    runs-on: macos-15
     needs: prepare_linux_bridge_runtime
     env:
       ORCA_UPDATER_SIG_KEY: ${{ secrets.ORCA_UPDATER_SIG_KEY }}
@@ -121,7 +121,7 @@ jobs:
 
   build_macos_x86_64:
     name: Build macOS x86_64
-    runs-on: macos-14
+    runs-on: macos-15
     needs: prepare_linux_bridge_runtime
     env:
       ORCA_UPDATER_SIG_KEY: ${{ secrets.ORCA_UPDATER_SIG_KEY }}
@@ -181,7 +181,7 @@ jobs:
 
   build_macos_universal:
     name: Build macOS universal
-    runs-on: macos-14
+    runs-on: macos-15
     needs:
       - build_macos_arm64
       - build_macos_x86_64
