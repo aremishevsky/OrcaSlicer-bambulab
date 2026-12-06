@@ -1317,6 +1317,10 @@ void SendToPrinterDialog::update_show_status()
 
     if (!m_is_in_sending_mode)
     {
+        // Without the ft_* tunnel API in the network module, fall back to the FTP path.
+        if (obj_->is_support_brtc && !m_ftp_try_connect && !module().ft_tunnel_create)
+            m_ftp_try_connect = true;
+
         if (obj_->is_support_brtc && !m_ftp_try_connect)
         {
             std::string dev_id = obj_->get_dev_ip();

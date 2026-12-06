@@ -40,8 +40,11 @@ FileTransferModule::FileTransferModule(ModuleHandle networking_module, int requi
 FileTransferTunnel::FileTransferTunnel(FileTransferModule &m, const std::string &url) : m_(&m)
 {
     FT_TunnelHandle *h{};
-    if (m_->ft_tunnel_create(url.c_str(), &h) != 0 || !h) {
-
+    // The network module may not export the ft_* API (e.g. the Linux bridge module on macOS).
+    // Leave the tunnel invalid instead of calling a null function pointer.
+    if (!m_->ft_tunnel_create || m_->ft_tunnel_create(url.c_str(), &h) != 0 || !h) {
+        h_ = nullptr;
+        return;
     }
     h_ = h;
 
@@ -54,11 +57,19 @@ FileTransferTunnel::FileTransferTunnel(FileTransferModule &m, const std::string 
             self->status_cb_(old_status, new_status, err_code, std::string(msg ? msg : ""));
         } catch (...) {}
     };
-    if (m_->ft_tunnel_set_status_cb(h_, tramp, this) == ft_err::FT_EXCEPTION) { throw std::runtime_error("ft_tunnel_set_status_cb failed"); }
+    if (m_->ft_tunnel_set_status_cb && m_->ft_tunnel_set_status_cb(h_, tramp, this) == ft_err::FT_EXCEPTION) { throw std::runtime_error("ft_tunnel_set_status_cb failed"); }
 }
 
 void FileTransferTunnel::start_connect()
 {
+    if (!h_ || !m_->ft_tunnel_start_connect) {
+        if (conn_cb_) {
+            try {
+                conn_cb_(false, -1, "file transfer tunnel is not available");
+            } catch (...) {}
+        }
+        return;
+    }
     // C API: ft_conn_cb(void* user, int ok, int err, const char* msg)
     auto tramp = [](void *user, int ok, int ec, const char *msg) noexcept {
         auto *pcb = reinterpret_cast<ConnectionCb *>(user);
@@ -72,6 +83,8 @@ void FileTransferTunnel::start_connect()
 
 bool FileTransferTunnel::sync_start_connect()
 {
+    if (!h_ || !m_->ft_tunnel_sync_connect)
+        return false;
     return m_->ft_tunnel_sync_connect(h_) == FT_OK;
 }
 
@@ -80,14 +93,15 @@ void FileTransferTunnel::on_status(TunnelStatusCb cb) { status_cb_ = std::move(c
 
 void FileTransferTunnel::shutdown()
 {
-    if (m_->ft_tunnel_shutdown) (void) m_->ft_tunnel_shutdown(h_);
+    if (h_ && m_->ft_tunnel_shutdown) (void) m_->ft_tunnel_shutdown(h_);
 }
 
 FileTransferJob::FileTransferJob(FileTransferModule &m, const std::string &params_json) : m_(&m)
 {
     FT_JobHandle *h{};
-    if (m_->ft_job_create(params_json.c_str(), &h) != 0 || !h) {
-
+    if (!m_->ft_job_create || m_->ft_job_create(params_json.c_str(), &h) != 0 || !h) {
+        h_ = nullptr;
+        return;
     }
     h_ = h;
 
@@ -118,7 +132,7 @@ FileTransferJob::FileTransferJob(FileTransferModule &m, const std::string &param
         } catch (...) {}
     };
 
-    if (m_->ft_job_set_result_cb(h_, tramp, this) == ft_err::FT_EXCEPTION) { throw std::runtime_error("ft_job_set_result_cb failed"); }
+    if (m_->ft_job_set_result_cb && m_->ft_job_set_result_cb(h_, tramp, this) == ft_err::FT_EXCEPTION) { throw std::runtime_error("ft_job_set_result_cb failed"); }
 }
 
 void FileTransferJob::on_result(ResultCb cb) { result_cb_ = std::move(cb); }

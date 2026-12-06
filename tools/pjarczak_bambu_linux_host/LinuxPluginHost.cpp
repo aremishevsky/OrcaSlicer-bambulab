@@ -862,8 +862,15 @@ nlohmann::json LinuxPluginHost::handle(const std::string& method, const nlohmann
         auto f = net<int (*)(void*, std::string, std::string)>("bambu_network_set_cert_file");
         auto a = lookup_agent();
         if (!f || !a) return not_supported(method);
-        const auto folder = windows_path_to_wsl(payload.value("folder", std::string()));
+        auto folder = windows_path_to_wsl(payload.value("folder", std::string()));
         const auto filename = payload.value("filename", std::string());
+        // On macOS the slicer passes a path inside the .app bundle, which is not mounted in the
+        // Lima guest. The runtime directory carries a copy of the certificate, so use that instead.
+        if (!filename.empty() && !path_exists(std::filesystem::path(folder) / filename)) {
+            const std::filesystem::path plugin_folder(env_or("PJARCZAK_BAMBU_PLUGIN_DIR", ""));
+            if (!plugin_folder.empty() && path_exists(plugin_folder / filename))
+                folder = plugin_folder.string();
+        }
         const int ret = f(a, folder, filename);
         nlohmann::json r{{"ok", true}, {"value", ret}, {"folder", folder}, {"filename", filename}, {"ssl_cert_file", env_or("SSL_CERT_FILE", "")}, {"curl_ca_bundle", env_or("CURL_CA_BUNDLE", "")}};
         host_log_json("net.set_cert_file", r);

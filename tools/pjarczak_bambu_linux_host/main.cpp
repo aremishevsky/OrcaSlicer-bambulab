@@ -14,6 +14,35 @@
 using namespace Slic3r::PJarczakLinuxBridge;
 
 namespace {
+
+// libcurl inside the Bambu plugin needs a CA bundle. The Windows/WSL launcher exports it,
+// the macOS (Lima) wrapper does not, so default it here when the caller did not set it.
+void ensure_ca_bundle_env()
+{
+    auto is_set = [](const char* name) {
+        const char* v = std::getenv(name);
+        return v && *v;
+    };
+    auto exists = [](const std::string& path) { return !path.empty() && ::access(path.c_str(), R_OK) == 0; };
+
+    std::string bundle;
+    if (const char* dir = std::getenv("PJARCZAK_BAMBU_PLUGIN_DIR"); dir && *dir) {
+        const std::string candidate = std::string(dir) + "/ca-certificates.crt";
+        if (exists(candidate))
+            bundle = candidate;
+    }
+    if (bundle.empty() && exists("/etc/ssl/certs/ca-certificates.crt"))
+        bundle = "/etc/ssl/certs/ca-certificates.crt";
+    if (bundle.empty())
+        return;
+
+    if (!is_set("SSL_CERT_FILE"))
+        ::setenv("SSL_CERT_FILE", bundle.c_str(), 1);
+    if (!is_set("CURL_CA_BUNDLE"))
+        ::setenv("CURL_CA_BUNDLE", bundle.c_str(), 1);
+    if (!is_set("SSL_CERT_DIR") && exists("/etc/ssl/certs"))
+        ::setenv("SSL_CERT_DIR", "/etc/ssl/certs", 1);
+}
 int run_probe_auth()
 {
     LinuxPluginHost host;
@@ -54,6 +83,7 @@ int run_probe_auth()
 int main(int argc, char** argv)
 {
     std::ios::sync_with_stdio(false);
+    ensure_ca_bundle_env();
 
     if (argc > 1 && std::string(argv[1]) == "--probe-auth")
         return run_probe_auth();

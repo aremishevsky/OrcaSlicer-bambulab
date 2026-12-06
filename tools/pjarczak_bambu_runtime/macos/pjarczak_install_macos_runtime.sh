@@ -219,27 +219,116 @@ if [[ -z "$INSTANCE" ]]; then
 fi
 
 copy_runtime_payload "$PLUGIN_DIR" "$RUNTIME_DIR"
-ensure_lima_installed
-maybe_install_rosetta
 
-START_ARGS=(start "--name=${INSTANCE}" --tty=false --mount-writable)
-MACOS_MAJOR=$(sw_vers -productVersion | awk -F. '{print $1}')
-if [[ "$MACOS_MAJOR" -ge 13 ]]; then
-    START_ARGS+=(--vm-type=vz --network=vzNAT)
-    if [[ "$(uname -m)" == "arm64" ]]; then
-        START_ARGS+=(--rosetta)
+# The app may be started from Finder with a minimal PATH; make Homebrew tools visible.
+export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
+
+ensure_lima_installed
+
+HOST_ARCH=$(uname -m)
+
+# The Bambu Linux plugin is x86_64-only. Under Rosetta for Linux it crashes with SIGBUS while
+# loading, so on Apple Silicon the guest has to be a full x86_64 VM emulated by QEMU.
+find_qemu_x86() {
+    if command -v qemu-system-x86_64 >/dev/null 2>&1; then
+        command -v qemu-system-x86_64
+        return 0
+    fi
+    for candidate in /opt/homebrew/bin/qemu-system-x86_64 /usr/local/bin/qemu-system-x86_64; do
+        if [[ -x "$candidate" ]]; then
+            printf '%s\n' "$candidate"
+            return 0
+        fi
+    done
+    return 1
+}
+
+lima_has_x86_guestagent() {
+    local lima_root
+    lima_root=$(cd "$(dirname "$LIMACTL")/.." && pwd)
+    compgen -G "$lima_root/share/lima/lima-guestagent.Linux-x86_64*" >/dev/null
+}
+
+ensure_x86_emulation() {
+    if ! find_qemu_x86 >/dev/null; then
+        if command -v brew >/dev/null 2>&1; then
+            brew install qemu
+        fi
+    fi
+    if ! find_qemu_x86 >/dev/null; then
+        echo "qemu-system-x86_64 not found; install it with: brew install qemu" >&2
+        exit 1
+    fi
+    if ! lima_has_x86_guestagent; then
+        if command -v brew >/dev/null 2>&1; then
+            brew install lima-additional-guestagents || true
+        fi
+    fi
+    if ! lima_has_x86_guestagent; then
+        echo "Lima x86_64 guest agent not found; install it with: brew install lima-additional-guestagents" >&2
+        exit 1
+    fi
+}
+
+CREATE_ARGS=(start "--name=${INSTANCE}" --tty=false --mount-writable)
+if [[ "$HOST_ARCH" == "arm64" ]]; then
+    ensure_x86_emulation
+    CREATE_ARGS+=(--vm-type=qemu --arch=x86_64 --cpus=4 --memory=4)
+else
+    MACOS_MAJOR=$(sw_vers -productVersion | awk -F. '{print $1}')
+    if [[ "$MACOS_MAJOR" -ge 13 ]]; then
+        CREATE_ARGS+=(--vm-type=vz --network=vzNAT)
     fi
 fi
+
+instance_field() {
+    "$LIMACTL" list --format "{{.$1}}" "$INSTANCE" 2>/dev/null | head -n 1
+}
+
+instance_ready() {
+    "$LIMACTL" shell "$INSTANCE" -- /usr/bin/env true </dev/null >/dev/null 2>&1
+}
+
+# QEMU TCG occasionally panics the guest kernel during boot ("IO-APIC + timer doesn't work"),
+# so a start is retried once after a forced stop.
+start_with_retry() {
+    if "$@"; then
+        return 0
+    fi
+    "$LIMACTL" stop -f "$INSTANCE" >/dev/null 2>&1 || true
+    "$@"
+}
 
 if [[ "$REPLACE_EXISTING" -eq 1 ]]; then
     "$LIMACTL" stop "$INSTANCE" >/dev/null 2>&1 || true
 fi
 
-if ! "$LIMACTL" shell "$INSTANCE" -- /usr/bin/env true >/dev/null 2>&1; then
-    "$LIMACTL" "${START_ARGS[@]}" template:default
+EXISTING_ARCH=$(instance_field Arch || true)
+if [[ -n "$EXISTING_ARCH" && "$HOST_ARCH" == "arm64" && "$EXISTING_ARCH" != "x86_64" ]]; then
+    # Older installs created an aarch64 + Rosetta guest, which cannot run the plugin.
+    "$LIMACTL" stop -f "$INSTANCE" >/dev/null 2>&1 || true
+    "$LIMACTL" delete -f "$INSTANCE" >/dev/null 2>&1 || true
+    EXISTING_ARCH=""
+fi
+
+if ! instance_ready; then
+    if [[ -z "$EXISTING_ARCH" ]]; then
+        start_with_retry "$LIMACTL" "${CREATE_ARGS[@]}" template:default
+    else
+        start_with_retry "$LIMACTL" start --tty=false "$INSTANCE"
+    fi
+fi
+
+if [[ "$HOST_ARCH" == "arm64" ]]; then
+    # Prevent the boot-time timer check that panics under emulation.
+    "$LIMACTL" shell "$INSTANCE" -- sudo /bin/sh -c '
+        f=/etc/default/grub.d/99-pjarczak-no-timer-check.cfg
+        if [ ! -f "$f" ]; then
+            echo "GRUB_CMDLINE_LINUX_DEFAULT=\"\$GRUB_CMDLINE_LINUX_DEFAULT no_timer_check\"" > "$f"
+            update-grub >/dev/null 2>&1 || true
+        fi' </dev/null >/dev/null 2>&1 || true
 fi
 
 "$LIMACTL" start-at-login "$INSTANCE" --enabled >/dev/null 2>&1 || true
-"$LIMACTL" shell "$INSTANCE" -- /usr/bin/env true >/dev/null
-printf 'runtime installed
-'
+"$LIMACTL" shell "$INSTANCE" -- /usr/bin/env true </dev/null >/dev/null
+printf 'runtime installed\n'

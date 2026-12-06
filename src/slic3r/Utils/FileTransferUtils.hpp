@@ -162,7 +162,7 @@ public:
 private:
     void reset() noexcept
     {
-        if (h_) {
+        if (h_ && m_->ft_tunnel_release) {
             m_->ft_tunnel_release(h_);
             h_ = nullptr;
         }
@@ -213,7 +213,7 @@ public:
 private:
     void reset() noexcept
     {
-        if (h_) {
+        if (h_ && m_->ft_job_release) {
             m_->ft_job_release(h_);
             h_ = nullptr;
         }
